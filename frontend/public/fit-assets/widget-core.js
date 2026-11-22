@@ -9,15 +9,26 @@ const tone = (f) => (f >= 0.67 ? C.good : f >= 0.34 ? C.mid : C.low);
 const fmt = (m) => { const h = Math.floor(m / 60) % 24, mm = m % 60; return `${(h + 11) % 12 + 1}:${String(mm).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`; };
 const APP = BASE + (BASE.includes("://fit.") ? "/" : "/fit");
 
+// Last good data is saved on the phone, so a slow network or Low Power Mode shows that instead of an error.
+const FM = FileManager.local();
+const LAST = FM.joinPath(FM.documentsDirectory(), "devansh-os-widget-last.json");
 async function load() {
   const r = new Request(`${BASE}/api/widget?key=${encodeURIComponent(KEY)}`);
-  r.timeoutInterval = 15;
+  r.timeoutInterval = 7;
   try {
     const d = await r.loadJSON();
     if (r.response && r.response.statusCode === 401) return { error: "Key changed. Copy the script again (Tweak tab)." };
+    if (d && !d.error) { try { FM.writeString(LAST, JSON.stringify({ at: Date.now(), d })); } catch (e) {} }
     return d;
   } catch (e) {
-    return { error: "Can’t reach the app right now." };
+    try {
+      if (FM.fileExists(LAST)) {
+        const { at, d } = JSON.parse(FM.readString(LAST));
+        const sameDay = new Date(at).toDateString() === new Date().toDateString();
+        if (sameDay) { d.stale = at; return d; }
+      }
+    } catch (e2) {}
+    return { error: "Offline. Will retry in a few minutes." };
   }
 }
 
@@ -83,7 +94,7 @@ function header(w, d) {
   head.addSpacer();
   if (!d.error && !d.empty) {
     text(head, d.behind ? `${d.behind} behind · ` : "", Font.semiboldSystemFont(11), C.low);
-    text(head, `🔥 ${d.streak}`, Font.semiboldSystemFont(11), C.muted);
+    text(head, d.stale ? `as of ${new Date(d.stale).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })} · 🔥 ${d.streak}` : `🔥 ${d.streak}`, Font.semiboldSystemFont(11), C.muted);
   }
 }
 
@@ -91,7 +102,7 @@ function homeWidget(d, family) {
   const w = new ListWidget();
   w.backgroundColor = C.bg;
   w.url = APP;
-  w.refreshAfterDate = new Date(Date.now() + 15 * 60 * 1000);
+  w.refreshAfterDate = new Date(Date.now() + (d.stale || d.error ? 5 : 15) * 60 * 1000);
   w.setPadding(14, 16, 14, 16);
   header(w, d);
   if (d.error || d.empty) { w.addSpacer(); text(w, d.error || d.message, Font.mediumSystemFont(13), C.muted, 4); w.addSpacer(); return w; }
