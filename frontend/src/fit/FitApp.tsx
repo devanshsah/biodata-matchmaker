@@ -1077,6 +1077,8 @@ function Edit({ sel, ver, saveOVR, vapid, memes, onMemes }) {
         <label className="toggle"><input type="checkbox" checked={!!getOVR().garden} onChange={async (e) => { getOVR().garden = e.target.checked; await saveOVR(e.target.checked ? "Dec–Jan: garden workouts on" : "Dec–Jan: back to gym schedule"); }} /> Use garden workouts while the gym is shut</label>
       </div>
 
+      <PauseCard />
+
       <div className="sec">Phone reminders</div>
       <div className="ecard">
         <h3>Notifications</h3>
@@ -1369,5 +1371,49 @@ function Essentials({ p, done }) {
       </ul>
       <p>Everything else today is extra: do it if you have energy, it never counts against you.</p>
     </div>
+  );
+}
+
+/* ---------- pause reminders (holidays etc.) ---------- */
+function PauseCard() {
+  const [val, setVal] = useState(null);
+  const [paused, setPaused] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [from, setFrom] = useState(iso(ist().date));
+  const [to, setTo] = useState(iso(addDays(ist().date, 6)));
+  useEffect(() => { api("GET", "/api/fit/push/pause").then((r) => { setVal(r.value || ""); setPaused(!!r.paused); }).catch(() => setVal("")); }, []);
+  const parts = (val || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const save = async (next, ok) => {
+    try { const r = await api("PUT", "/api/fit/push/pause", { value: next.join(",") }); setVal(r.value || ""); setPaused(!!r.paused); setMsg(ok); }
+    catch (e) { setMsg(e.message || "Couldn’t save"); }
+  };
+  const nice = (p) => { if (p === "on") return "Paused until you resume"; const [a, b] = p.split(".."); return `${fmtD(new Date(a + "T00:00:00"))} – ${fmtD(new Date((b || a) + "T00:00:00"))}`; };
+  const today = iso(ist().date);
+  // Resume now: drop "on" and end any window covering today (future windows stay).
+  const resume = () => save(parts.filter((p) => p !== "on").map((p) => { const [a, b] = p.split(".."); return a <= today && today <= (b || a) ? (a < today ? `${a}..${iso(addDays(new Date(today + "T00:00:00"), -1))}` : null) : p; }).filter(Boolean), "Reminders are back on");
+  if (val === null) return null;
+  return (
+    <>
+      <div className="sec">Pause reminders</div>
+      <div className="ecard">
+        <h3>{paused ? "Reminders paused" : "Reminders on"}</h3>
+        <p className="meme-note">No phone notifications during these dates. The app, widget and your plan keep working.</p>
+        {parts.length ? (
+          <ul className="meme-list">{parts.map((p) => (
+            <li key={p}><p>{nice(p)}</p><div className="acts"><button className="btn ghost small" type="button" onClick={() => save(parts.filter((x) => x !== p), "Removed")}>Remove</button></div></li>
+          ))}</ul>
+        ) : <p className="meme-note">No pauses set.</p>}
+        <div className="frow">
+          <div className="fld"><label htmlFor="pz-from">From</label><input id="pz-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></div>
+          <div className="fld"><label htmlFor="pz-to">To</label><input id="pz-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></div>
+        </div>
+        <div className="acts">
+          <button className="btn" type="button" onClick={() => from && to && save([...parts, `${from}..${to}`], "Pause added")}>Add pause</button>
+          {paused ? <button className="btn ghost" type="button" onClick={resume}>Resume now</button>
+            : <button className="btn ghost" type="button" onClick={() => save([...parts.filter((p) => p !== "on"), "on"], "Paused until you resume")}>Pause until I resume</button>}
+          <span className="saved" aria-live="polite">{msg}</span>
+        </div>
+      </div>
+    </>
   );
 }

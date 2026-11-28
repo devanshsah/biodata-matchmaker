@@ -45,6 +45,9 @@ public class ReminderEngine {
     private final Set<String> sent = ConcurrentHashMap.newKeySet();
     private final Map<LocalDate, Set<String>> ticks = new ConcurrentHashMap<>();
     private volatile Instant startedAt = Instant.now();
+    // Pause switch: "on" = paused until resumed, "YYYY-MM-DD" = paused through that day, empty = sending. Kept in memory so the
+    // 2-minute tick never has to wake the database just to check it.
+    private volatile String paused = "";
 
     public ReminderEngine(JdbcTemplate db, PushSender push, @Value("${app.zone}") String zone) {
         this.db = db;
@@ -55,6 +58,11 @@ public class ReminderEngine {
     @EventListener(ApplicationReadyEvent.class)
     public void load() {
         startedAt = Instant.now();
+        try {
+            paused = db.queryForList("SELECT value FROM app_secrets WHERE key = 'reminders_paused'", String.class).stream().findFirst().orElse("");
+        } catch (RuntimeException e) {
+            log.warn("Couldn't read the pause switch: {}", e.getMessage());
+        }
         reloadReminders();
         LocalDate today = LocalDate.now(zone);
         for (LocalDate d : List.of(today.minusDays(1), today)) {
@@ -84,9 +92,43 @@ public class ReminderEngine {
         ticks.put(day, s);
     }
 
+    public String getPaused() {
+        return paused;
+    }
+
+    public void setPaused(String value) {
+        String v = value == null ? "" : value.strip();
+        db.update("INSERT INTO app_secrets (key, value) VALUES ('reminders_paused', ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", v);
+        paused = v;
+    }
+
+    /** True while reminders are switched off: "on", or today falls inside one of the "from..to" windows. */
+    public boolean isPaused() {
+        return isPausedOn(LocalDate.now(zone));
+    }
+
+    public boolean isPausedOn(LocalDate day) {
+        String p = paused;
+        if (p == null || p.isBlank()) return false;
+        for (String part : p.split(",")) {
+            String t = part.strip();
+            if (t.equals("on")) return true;
+            String[] ab = t.split("\\.\\.");
+            try {
+                LocalDate from = LocalDate.parse(ab[0]), to = LocalDate.parse(ab.length > 1 ? ab[1] : ab[0]);
+                if (!day.isBefore(from) && !day.isAfter(to)) return true;
+            } catch (RuntimeException ignored) { }
+        }
+        return false;
+    }
+
     /** Sends every reminder that is due. Returns how many were sent. */
     public synchronized int fireDue() {
         Instant now = Instant.now();
+        if (isPaused()) {
+            upcoming.removeIf(r -> r.fireAt().isBefore(now.minus(CATCH_UP)));
+            return 0; // paused: drop due reminders silently, nothing piles up for later
+        }
         // Right after a restart, don't resend reminders from before it started
         Instant from = startedAt.isAfter(now.minus(CATCH_UP)) ? startedAt.minus(Duration.ofMinutes(2)) : now.minus(CATCH_UP);
         int n = 0;

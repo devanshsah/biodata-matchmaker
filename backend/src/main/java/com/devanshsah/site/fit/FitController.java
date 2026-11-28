@@ -230,6 +230,29 @@ public class FitController {
         return Map.of("ok", true);
     }
 
+    public record Pause(String value) {}
+
+    /** value: comma-separated "YYYY-MM-DD..YYYY-MM-DD" windows and/or "on" (paused until resumed). */
+    @GetMapping("/push/pause")
+    public Map<String, Object> getPause() {
+        return Map.of("paused", reminders.isPaused(), "value", reminders.getPaused());
+    }
+
+    @PutMapping("/push/pause")
+    public Map<String, Object> setPause(@RequestBody Pause body) {
+        String v = body == null || body.value() == null ? "" : body.value().strip();
+        if (v.length() > 500) throw ApiErrors.bad("Too many windows");
+        for (String part : v.isEmpty() ? new String[0] : v.split(",")) {
+            String t = part.strip();
+            if (t.equals("on")) continue;
+            String[] ab = t.split("\\.\\.");
+            LocalDate from = parseDay(ab[0]), to = parseDay(ab.length > 1 ? ab[1] : ab[0]);
+            if (to.isBefore(from)) throw ApiErrors.bad("A pause ends before it starts");
+        }
+        reminders.setPaused(v);
+        return getPause();
+    }
+
     @PostMapping("/push/test")
     public Map<String, Object> testPush() {
         int sent = push.sendAll("Reminders are working", "You’ll get a nudge at the start of each task.", "test");
